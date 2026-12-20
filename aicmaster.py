@@ -316,13 +316,13 @@ def apply_plan(session, plan, *, uid=None, progress=lambda done, total: None):
         session.open()
     if session.profile != plan.profile or not session.writable or (uid and session.info["chip_uid"] != uid):
         raise ProtocolError("连接的设备与烧录计划不一致")
-    report = session.prepare()
-
     block = plan.profile.erase
     regions = {}
     for item in plan.segments:
         for base in range(item.offset // block * block, item.offset + len(item.data), block):
             regions.setdefault(base, []).append(item)
+    progress(0, len(regions))
+    report = session.prepare()
 
     def read_sector(base):
         return b"".join(session.read_block(0, base + position, min(WINDOW, block - position))
@@ -367,9 +367,42 @@ def erase_plan(profile, offset, length):
     return FlashPlan(profile, (Segment(offset, b"\xff" * length, "erase"),))
 
 
-def default_progress(done, total):
-    if done == total:
-        print(f"{done}/{total}", file=sys.stderr)
+class ConsoleProgress:
+    """Keep progress on stderr so callers can parse the JSON result on stdout."""
+
+    def __init__(self, unit, stream=None):
+        self.unit = unit
+        self.stream = sys.stderr if stream is None else stream
+        self.interactive = self.stream.isatty()
+        self.last = None
+        self.last_percent = None
+        self.last_update = 0.0
+        self.line_open = False
+
+    def __call__(self, done, total):
+        if total <= 0 or self.last == (done, total):
+            return
+        percent = done * 100 // total
+        now = time.monotonic()
+        if percent == self.last_percent and done < total and now - self.last_update < 1:
+            return
+        width = 24
+        filled = done * width // total
+        bar = "#" * filled + "-" * (width - filled)
+        line = f"[{bar}] {percent:3d}%  {done:,}/{total:,} {self.unit}"
+        print(("\r" if self.interactive else "") + line,
+              end="" if self.interactive else "\n", file=self.stream, flush=True)
+        self.last = (done, total)
+        self.last_percent = percent
+        self.last_update = now
+        self.line_open = self.interactive
+        if done == total:
+            self.close()
+
+    def close(self):
+        if self.line_open:
+            print(file=self.stream, flush=True)
+            self.line_open = False
 
 
 def main(argv=None):
@@ -405,11 +438,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     session = None
+    progress = ConsoleProgress("sectors" if args.command in {"flash", "erase"} else "bytes")
     try:
         if args.command == "inspect":
-            result = asdict(inspect_image(args.image, progress=default_progress))
+            result = asdict(inspect_image(args.image, progress=progress))
         elif args.command == "card-image":
-            result = export_card(args.image, args.layout, args.output, progress=default_progress)
+            result = export_card(args.image, args.layout, args.output, progress=progress)
         elif args.command == "devices":
             result = [identity(dev) for dev in find_devices(get_backend())]
         elif args.command in {"flash", "erase"}:
@@ -426,13 +460,13 @@ def main(argv=None):
                 info = session.open()
                 if session.profile != profile or info.get("chip_uid") != args.uid.lower():
                     raise ProtocolError("连接的设备与烧录计划不一致")
-                result = apply_plan(session, plan, uid=args.uid.lower(), progress=default_progress)
+                result = apply_plan(session, plan, uid=args.uid.lower(), progress=progress)
             else:
                 result["result"] = "planned"
         else:
             session = NorSession(args.port)
             if args.command == "backup":
-                result = session.backup(0, args.output, args.offset, args.length, args.verify, default_progress)
+                result = session.backup(0, args.output, args.offset, args.length, args.verify, progress)
             elif args.command == "probe":
                 result = session.prepare()
             elif args.command == "reset":
@@ -442,9 +476,11 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 2 if args.command == "reset" and result["result"] == "reset_unconfirmed" else 0
     except (OSError, ValueError, ProtocolError, Cancelled) as exc:
+        progress.close()
         print(str(exc), file=sys.stderr)
         return 1
     finally:
+        progress.close()
         if session:
             session.close()
 

@@ -133,6 +133,7 @@ def inspect_image(path, check_cancel=lambda: None, progress=lambda done, total: 
             raise ImageError(f"当前只支持 D125 / D211 镜像：{image.platform}")
         done = 0
         total = sum(component.size for component in image.components)
+        progress(0, total)
 
         def advance(size):
             nonlocal done

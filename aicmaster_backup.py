@@ -164,7 +164,11 @@ class DeviceSession:
                       started_at_utc=datetime.now(timezone.utc).isoformat())
         owned = False
         started = time.monotonic()
-        total = length*(2 if verify=="full" else 1)
+        positions = (range(0,length,CHUNK) if verify=="full" else
+                     sorted({0,length//2,max(0,length-CHUNK)}))
+        verify_size = length if verify=="full" else sum(min(CHUNK,length-position) for position in positions)
+        total = length + verify_size
+        progress(0,total)
         try:
             with partial.open("xb") as output:
                 owned = True
@@ -181,8 +185,6 @@ class DeviceSession:
                     progress(report["bytes_read"],total)
                 output.flush();os.fsync(output.fileno())
             self.notify("正在复读校验")
-            positions = (range(0,length,CHUNK) if verify=="full" else
-                         sorted({0,length//2,max(0,length-CHUNK)}))
             verified = 0
             with partial.open("rb") as saved:
                 for position in positions:
@@ -192,7 +194,7 @@ class DeviceSession:
                     if saved.read(amount) != fresh:
                         raise ProtocolError(f"复读不一致：Flash {offset+position:#x}")
                     verified += amount
-                    if verify=="full":progress(length+verified,total)
+                    if length+verified < total:progress(length+verified,total)
             self.check_cancel()
             report.update(sha256=digest_file(partial),verified_bytes=verified,
                           result="full_readback_verified" if verify=="full" else "sample_readback_verified",

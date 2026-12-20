@@ -306,7 +306,8 @@ class MainWindow(QMainWindow):
         if self.worker:
             return
         if not quiet:
-            self.progress.setValue(0)
+            self.progress.setRange(0, 0)
+            self.progress.setFormat("正在准备…")
             self.status.setText("正在处理…")
         worker = Worker(action, options, self)
         self.worker = worker
@@ -321,9 +322,16 @@ class MainWindow(QMainWindow):
 
     def update_progress(self, done, total):
         if total:
+            unit = "扇区" if self.worker and self.worker.action == "write" else "字节"
+            self.progress.setRange(0, 100)
+            self.progress.setFormat(f"%p%  ·  {done:,} / {total:,} {unit}")
             self.progress.setValue(done * 100 // total)
 
     def completed(self, action, result, quiet):
+        if not quiet and self.progress.maximum() == 0:
+            self.progress.setRange(0, 100)
+            self.progress.setFormat("%p%")
+            self.progress.setValue(100)
         if action == "scan":
             current = self.ports.currentData()
             devices = {item["port_path"]: f"{item['vid']}:{item['pid']}  ·  {item['port_path']}"
@@ -387,6 +395,12 @@ class MainWindow(QMainWindow):
 
     def failed(self, message, quiet=False):
         if not quiet:
+            if self.progress.maximum() == 0:
+                self.progress.setRange(0, 100)
+                self.progress.setFormat("未完成")
+                self.progress.setValue(0)
+            else:
+                self.progress.setFormat("%p%  ·  未完成")
             self.status.setText("操作未完成")
             self.append(message)
 

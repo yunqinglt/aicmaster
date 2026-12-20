@@ -77,6 +77,7 @@ def export_card(image_path, layout_path, output, check_cancel=lambda: None, prog
 
         done = 0
         total = sum(component.size for component in writes.values()) * 2
+        progress(0, total)
 
         def advance(size):
             nonlocal done

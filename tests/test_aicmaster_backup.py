@@ -93,9 +93,15 @@ class IntegrityTests(unittest.TestCase):
     def test_partial_range_can_be_unaligned(self):
         with tempfile.TemporaryDirectory() as tmp:
             session=FakeSession();path=Path(tmp)/'slice.bin'
-            report=session.backup(0,path,offset=7,length=1555,verify='samples')
+            events=[]
+            report=session.backup(0,path,offset=7,length=1555,verify='samples',
+                                  progress=lambda done,total: events.append((done,total)))
             self.assertEqual(path.read_bytes(),session.image[7:1562])
             self.assertEqual(report['result'],'sample_readback_verified')
+            total=1555+report['verified_bytes']
+            self.assertEqual(events[0],(0,total))
+            self.assertEqual(events[-1],(total,total))
+            self.assertTrue(all(done<total for done,total in events[:-1]))
 
 
 class ProtocolGuards(unittest.TestCase):

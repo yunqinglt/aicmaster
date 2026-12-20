@@ -1,5 +1,7 @@
 """Regression coverage for package validation, sector writes and GPT export."""
 import hashlib
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import struct
@@ -14,7 +16,8 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from aicmaster_card import export_card
 from aicmaster import (DONE, ERASE, MAGIC, MAILBOX, PROBE, PROGRAM, PROFILES,
-                           RESET, RESET_ARM, NorSession, apply_plan, plan_flash, validate_sfdp)
+                           RESET, RESET_ARM, ConsoleProgress, NorSession, apply_plan, main,
+                           plan_flash, validate_sfdp)
 from aicmaster_image import HEADER, META, ImageError, inspect_image
 from aicmaster_backup import Cancelled
 from aicmaster_usb import HandoffUnconfirmed, ProtocolError
@@ -53,6 +56,32 @@ def layout(path, partitions, capacity=8 << 20):
 
 
 class PackageTests(unittest.TestCase):
+    def test_cli_inspect_reports_progress_on_stderr_only(self):
+        with TemporaryDirectory() as directory:
+            image = Path(directory) / "firmware.img"
+            fixture(image)
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                self.assertEqual(main(["inspect", str(image)]), 0)
+            self.assertEqual(json.loads(stdout.getvalue())["product"], "board")
+            self.assertIn("0%", stderr.getvalue())
+            self.assertIn("100%", stderr.getvalue())
+            self.assertIn("bytes", stderr.getvalue())
+
+    def test_terminal_progress_closes_after_partial_operation(self):
+        class Terminal(StringIO):
+            def isatty(self):
+                return True
+
+        stream = Terminal()
+        progress = ConsoleProgress("sectors", stream)
+        progress(0, 3)
+        progress(1, 3)
+        progress.close()
+        self.assertIn("33%  1/3 sectors", stream.getvalue())
+        self.assertNotIn("100%", stream.getvalue())
+        self.assertTrue(stream.getvalue().endswith("\n"))
+
     def test_uses_only_matching_embedded_mtd_layout(self):
         with TemporaryDirectory() as directory:
             image = Path(directory) / "firmware.img"
@@ -182,7 +211,9 @@ class FlashTests(unittest.TestCase):
             path.write_bytes(b"\xff\x19")
             session = SimulatedNor()
             plan = plan_flash(D125, path, offset=4095)
-            report = apply_plan(session, plan, uid="test")
+            events = []
+            report = apply_plan(session, plan, uid="test", progress=lambda done, total: events.append((done, total)))
+            self.assertEqual(events, [(0, 2), (1, 2), (2, 2)])
             self.assertEqual(report["changed_sectors"], 2)
             self.assertEqual(session.storage[4094:4098], b"\x5a\xff\x19\x5a")
             session.commands.clear()
@@ -197,8 +228,11 @@ class FlashTests(unittest.TestCase):
             path.write_bytes(b"\xff\x19")
             session = SimulatedNor()
             session.after_erase = session.cancel.set
+            events = []
             with self.assertRaises(Cancelled):
-                apply_plan(session, plan_flash(D125, path, offset=4095))
+                apply_plan(session, plan_flash(D125, path, offset=4095),
+                           progress=lambda done, total: events.append((done, total)))
+            self.assertEqual(events, [(0, 2), (1, 2)])
             self.assertEqual(session.storage[4094:4098], b"\x5a\xff\x5a\x5a")
 
     def test_firmware_hashes_match_profiles(self):
